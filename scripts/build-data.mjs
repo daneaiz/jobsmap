@@ -60,6 +60,21 @@ const sameAddress = (a, b) => a && a.address === b.address && a.postcode === b.p
 const prevCompanies = new Map(previous(OUT_COMPANIES).map((c) => [c.id, c]));
 const prevSites = new Map(previous(OUT_SITES).map((s) => [s.id, s]));
 
+// Google's favicon service has no icon for some bare domains; these domains return a real logo.
+const LOGO_DOMAINS = {
+  "rockwell-automation": "www.rockwellautomation.com",
+  dyson: "www.dyson.com.sg",
+  "mckinsey-and-company": "www.mckinsey.com",
+  exxonmobil: "www.exxonmobil.com",
+  gic: "www.gic.com.sg",
+  "resorts-world-sentosa-genting": "www.rwsentosa.com",
+  "wilmar-international": "www.wilmar-international.com",
+};
+const logoFor = (id, websiteUrl) => {
+  const domain = LOGO_DOMAINS[id] ?? (websiteUrl ? new URL(websiteUrl).hostname.replace(/^www\./, "") : "");
+  return domain ? `https://www.google.com/s2/favicons?sz=128&domain=${domain}` : "";
+};
+
 const companies = load("companies").map((row) => {
   const r = toObj(COMPANY_COLS, row);
   const c = {
@@ -78,7 +93,7 @@ const companies = load("companies").map((row) => {
     staff: str(r.staff),
     careersUrl: str(r.careersUrl),
     websiteUrl: str(r.websiteUrl),
-    logoUrl: str(r.logoUrl) || (str(r.websiteUrl) ? `https://www.google.com/s2/favicons?sz=128&domain=${new URL(str(r.websiteUrl)).hostname.replace(/^www\./, "")}` : ""),
+    logoUrl: str(r.logoUrl) || logoFor(slug(str(r.name)), str(r.websiteUrl)),
     rankings: str(r.rankings),
     addressStatus: str(r.addressStatus) === "Verified" ? "Verified" : "Check",
     notes: str(r.notes),
