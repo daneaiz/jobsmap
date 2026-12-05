@@ -12,6 +12,7 @@
   --sea: light-dark(#0d3b36, #08201d);
   --local: #ff6f59;
   --foreign: #ffffff;
+  --public: #7cc4ef;
   --accent: #00463c;
   --focus: #5b12f5;
   --r: 6px;
@@ -105,12 +106,14 @@ button, input, select { font: inherit; color: inherit; }
 .legend i { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
 .legend i.L { background: var(--local); }
 .legend i.F { background: var(--foreign); border: 1px solid #9aa6a0; }
+.legend i.G { background: var(--public); border-radius: 3px; }
 .legend i.S { background: #fff; border: 3px solid var(--accent); }
 .legend i.P { background: var(--focus); border: 2px solid #fff; box-shadow: 0 0 0 1px var(--focus); }
 
 .mk { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; font: 700 10px/1 var(--sans); letter-spacing: -0.02em; border: 2px solid var(--accent); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); cursor: pointer; transition: transform 0.12s; }
 .mk.L { background: var(--local); color: #fff; }
 .mk.F { background: var(--foreign); color: #101614; }
+.mk.G { background: var(--public); color: #0b2633; border-radius: 8px; }
 .mk.sel { border: 3px solid #facc15; transform: scale(1.25); }
 .cl { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--accent); color: #e6f5c8; font: 700 13px/1 var(--sans); border: 3px solid #e6f5c8; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); }
 .fromPin { display: block; width: 22px; height: 22px; border-radius: 50%; background: var(--focus); border: 3px solid #fff; box-shadow: 0 0 0 2px var(--focus), 0 2px 6px rgba(0, 0, 0, 0.35); }
@@ -127,6 +130,8 @@ button, input, select { font: inherit; color: inherit; }
 .badge.F { background: var(--foreign); color: #101614; border: 1px solid #c9d1cd; }
 .badge img { display: block; border-radius: 4px; background: #fff; }
 .badge.L:has(img) { background: #fff; border: 2px solid var(--local); }
+.badge.G { background: var(--public); color: #0b2633; border-radius: 10px; }
+.badge.G:has(img) { background: #fff; border: 2px solid var(--public); }
 .rk { font-size: 11px; font-weight: 600; background: var(--accent); color: #e6f5c8; border-radius: 4px; padding: 2px 6px; white-space: nowrap; }
 .km { font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .empty { padding: 32px 16px; color: var(--mute); }

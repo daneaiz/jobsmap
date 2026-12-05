@@ -5,13 +5,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Company, Site } from "@/lib/types";
 import { distanceKm, formatKm, type Point } from "@/lib/geo";
 import Icon from "./Icon";
+import { originClass, originLabel } from "@/lib/origin";
 
 const MapView = dynamic(() => import("./MapView"), {
   ssr: false,
   loading: () => <div className="mapw mapLoading">Loading map…</div>,
 });
 
-type Origin = "all" | "Local" | "Foreign";
+type Origin = "all" | "Local" | "Foreign" | "Public";
 type From = Point & { label: string };
 
 const initials = (name: string) =>
@@ -20,7 +21,7 @@ const initials = (name: string) =>
 function Logo({ c, size = 36 }: { c: Company; size?: number }) {
   const [failed, setFailed] = useState(false);
   return (
-    <span className={`badge ${c.origin === "Local" ? "L" : "F"}`} style={{ width: size, height: size }}>
+    <span className={`badge ${originClass(c.origin)}`} style={{ width: size, height: size }}>
       {c.logoUrl && !failed ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={c.logoUrl} alt="" width={size * 0.55} height={size * 0.55} loading="lazy" onError={() => setFailed(true)} />
@@ -129,9 +130,9 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
 
   // Each control is rendered twice: inline in the top bars on desktop, and in the Filters sheet on mobile.
   const originSeg = (
-    <div className="oseg" role="group" aria-label="Local or foreign">
-      {(["all", "Local", "Foreign"] as const).map((v) => (
-        <button key={v} type="button" aria-pressed={origin === v} onClick={() => setOrigin(v)}>
+    <div className="oseg" role="group" aria-label="Employer type">
+      {(["all", "Local", "Foreign", "Public"] as const).map((v) => (
+        <button key={v} type="button" aria-pressed={origin === v} onClick={() => setOrigin(v)} title={v === "Public" ? "Ministries and statutory boards" : undefined}>
           {v === "all" ? "All" : v}
         </button>
       ))}
@@ -182,7 +183,7 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
         </div>
         <label className="search">
           <Icon name="search" />
-          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search company or building" aria-label="Search companies" />
+          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search employer or building" aria-label="Search employers" />
         </label>
         <div className="dk">{originSeg}</div>
         <div className="dk">{industrySel}</div>
@@ -197,15 +198,15 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
       <div className="subbar">
         <div className="dk">{fromForm}</div>
         <div className="dk">{sitesChk}</div>
-        <span className="count" aria-live="polite">{results.length} of {companies.length} companies</span>
+        <span className="count" aria-live="polite">{results.length} of {companies.length} employers</span>
         {filtered && <button type="button" className="link" onClick={reset}>Clear all</button>}
       </div>
 
       <main className="main">
         <MapView companies={visible} sites={mapSites} selectedId={selectedId} from={from} fitKey={area} onSelect={select} />
-        <aside className="side" aria-label="Companies">
+        <aside className="side" aria-label="Employers">
           {results.length === 0 ? (
-            <p className="empty">No companies match. <button type="button" className="link" onClick={reset}>Clear filters</button></p>
+            <p className="empty">No employers match. <button type="button" className="link" onClick={reset}>Clear filters</button></p>
           ) : (
             <ul className="list">
               {results.map(({ c, km }) => (
@@ -238,7 +239,7 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
                 <Logo c={shown} size={44} />
                 <div>
                   <h2>{shown.name}</h2>
-                  <p>{shown.category} · {shown.origin}</p>
+                  <p>{shown.category} · {originLabel(shown.origin)}</p>
                 </div>
                 <button type="button" className="x" onClick={() => select(null)} aria-label="Close details"><Icon name="close" /></button>
               </div>
@@ -290,7 +291,7 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
           <button type="button" className="x" onClick={() => setFiltersOpen(false)} aria-label="Close filters"><Icon name="close" /></button>
         </div>
         <div className="fsb">
-          <div className="ff"><span>Company type</span>{originSeg}</div>
+          <div className="ff"><span>Employer type</span>{originSeg}</div>
           <div className="ff"><span>Industry</span>{industrySel}</div>
           <div className="ff"><span>Area</span>{areaSel}</div>
           <div className="ff"><span>Distance from</span>{fromForm}</div>
@@ -299,13 +300,13 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
         <div className="fsf">
           <button type="button" className="link" onClick={reset} disabled={!filtered && !showSites}>Clear all</button>
           <button type="button" className="go" onClick={() => setFiltersOpen(false)}>
-            {results.length === 0 ? "No companies match" : `Show ${results.length} ${results.length === 1 ? "company" : "companies"}`}
+            {results.length === 0 ? "No employers match" : `Show ${results.length} ${results.length === 1 ? "employer" : "employers"}`}
           </button>
         </div>
       </section>
 
       <footer className="foot">
-        Addresses come from company sites and filings; rows marked &ldquo;To confirm&rdquo; are still being checked. Not affiliated with any company listed.
+        Addresses come from company sites, filings and the Singapore Government Directory; rows marked &ldquo;To confirm&rdquo; are still being checked. Not affiliated with any organisation listed.
       </footer>
     </div>
   );

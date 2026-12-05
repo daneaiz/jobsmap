@@ -1,4 +1,4 @@
-export type Origin = "Local" | "Foreign";
+export type Origin = "Local" | "Foreign" | "Public";
 export type AddressStatus = "Verified" | "Check";
 /** "estimate" = placed by hand; "onemap" = geocoded with the OneMap Search API. */
 export type CoordsSource = "estimate" | "onemap";

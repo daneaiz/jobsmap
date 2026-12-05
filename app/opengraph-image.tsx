@@ -16,14 +16,15 @@ export default async function Image() {
     readFile(join(fontDir, "inter-tight-latin-600-normal.woff")),
   ]);
   const local = companies.filter((c) => c.origin === "Local").length;
-  const foreign = companies.length - local;
+  const pub = companies.filter((c) => c.origin === "Public").length;
+  const foreign = companies.length - local - pub;
 
   return new ImageResponse(
     (
       <div style={{ width: "100%", height: "100%", display: "flex", background: "#0d3b36", color: "#e9efe9", fontFamily: "Inter Tight", position: "relative" }}>
         {/* Transit-map motif, same language as the tab icon */}
         <svg width="620" height="630" viewBox="0 0 620 630" style={{ position: "absolute", right: 0, top: 0 }}>
-          <path d="M60 560 H220 L420 250 H640" fill="none" stroke="#ff6f59" strokeWidth="26" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M150 560 H220 L420 250 H640" fill="none" stroke="#ff6f59" strokeWidth="26" strokeLinecap="round" strokeLinejoin="round" />
           <path d="M140 -20 V180 L330 370 H640" fill="none" stroke="#ffffff" strokeOpacity="0.9" strokeWidth="26" strokeLinecap="round" strokeLinejoin="round" />
           <path d="M520 -20 V660" fill="none" stroke="#9fd8c4" strokeOpacity="0.35" strokeWidth="26" strokeLinecap="round" />
           <circle cx="220" cy="560" r="26" fill="#ffffff" stroke="#ff6f59" strokeWidth="14" />
@@ -53,6 +54,12 @@ export default async function Image() {
               <div style={{ width: 22, height: 22, borderRadius: 11, background: "#ffffff" }} />
               {foreign} foreign
             </div>
+            {pub > 0 && (
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <div style={{ width: 22, height: 22, borderRadius: 5, background: "#7cc4ef" }} />
+                {pub} public sector
+              </div>
+            )}
           </div>
         </div>
       </div>

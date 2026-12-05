@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { originClass } from "@/lib/origin";
 import L from "leaflet";
 import "leaflet.markercluster";
 import "leaflet/dist/leaflet.css";
@@ -32,7 +33,7 @@ const initials = (name: string) =>
 function companyIcon(c: Company, selected: boolean) {
   return L.divIcon({
     className: "",
-    html: `<span class="mk ${c.origin === "Local" ? "L" : "F"}${selected ? " sel" : ""}">${esc(initials(c.name))}</span>`,
+    html: `<span class="mk ${originClass(c.origin)}${selected ? " sel" : ""}">${esc(initials(c.name))}</span>`,
     iconSize: [30, 30],
     iconAnchor: [15, 15],
   });
@@ -182,6 +183,7 @@ export default function MapView({ companies, sites, selectedId, from, fitKey, on
       <div className="legend">
         <span><i className="L" />Local</span>
         <span><i className="F" />Foreign</span>
+        <span><i className="G" />Public sector</span>
         {sites.length > 0 && <span><i className="S" />Other site</span>}
         {from && <span><i className="P" />Your point</span>}
       </div>

@@ -53,6 +53,8 @@ const str = (v) => (v == null ? "" : String(v).trim());
 const num = (v) => (v === "" || v == null || Number.isNaN(Number(v)) ? null : Number(v));
 const postcode = (v) => str(v).replace(/^'/, "").replace(/\D/g, "").padStart(6, "0").replace(/^0{6}$/, "");
 const slug = (s) => s.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+// "Public sector" (ministries and statutory boards) also accepts "Public" or "Government".
+const originOf = (v) => (v === "Local" ? "Local" : /^(public|government)/i.test(v) ? "Public" : "Foreign");
 const toObj = (cols, row) => Object.fromEntries(cols.map((c, i) => [c, row[i]]));
 const previous = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : []);
 const sameAddress = (a, b) => a && a.address === b.address && a.postcode === b.postcode;
@@ -60,7 +62,7 @@ const sameAddress = (a, b) => a && a.address === b.address && a.postcode === b.p
 const prevCompanies = new Map(previous(OUT_COMPANIES).map((c) => [c.id, c]));
 const prevSites = new Map(previous(OUT_SITES).map((s) => [s.id, s]));
 
-// Google's favicon service has no icon for some bare domains; these domains return a real logo.
+// Google's favicon service has no icon for some bare domains; these domains (or full icon URLs) return a real logo.
 const LOGO_DOMAINS = {
   "rockwell-automation": "www.rockwellautomation.com",
   dyson: "www.dyson.com.sg",
@@ -69,9 +71,15 @@ const LOGO_DOMAINS = {
   gic: "www.gic.com.sg",
   "resorts-world-sentosa-genting": "www.rwsentosa.com",
   "wilmar-international": "www.wilmar-international.com",
+  "monetary-authority-of-singapore-mas": "www.mas.gov.sg",
+  "pub-singapore-s-national-water-agency": "www.pub.gov.sg",
+  // Google has no icon for these; DuckDuckGo's icon service does.
+  "enterprise-singapore": "https://icons.duckduckgo.com/ip3/enterprisesg.gov.sg.ico",
+  "iseas-yusof-ishak-institute": "https://icons.duckduckgo.com/ip3/iseas.edu.sg.ico",
 };
 const logoFor = (id, websiteUrl) => {
   const domain = LOGO_DOMAINS[id] ?? (websiteUrl ? new URL(websiteUrl).hostname.replace(/^www\./, "") : "");
+  if (domain.startsWith("https://")) return domain;
   return domain ? `https://www.google.com/s2/favicons?sz=128&domain=${domain}` : "";
 };
 
@@ -81,7 +89,7 @@ const companies = load("companies").map((row) => {
     id: slug(str(r.name)),
     name: str(r.name),
     category: str(r.category),
-    origin: str(r.origin) === "Local" ? "Local" : "Foreign",
+    origin: originOf(str(r.origin)),
     area: AREA_ALIASES[str(r.area)] ?? str(r.area),
     building: str(r.building),
     address: str(r.address),
