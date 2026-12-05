@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Company, Site } from "@/lib/types";
 import { distanceKm, formatKm, type Point } from "@/lib/geo";
 import Icon from "./Icon";
@@ -42,6 +42,8 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
   const [from, setFrom] = useState<From | null>(null);
   const [fromQ, setFromQ] = useState("");
   const [fromState, setFromState] = useState<{ busy: boolean; error: string }>({ busy: false, error: "" });
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const sheet = useRef<HTMLElement>(null);
 
   const categories = useMemo(() => [...new Set(companies.map((c) => c.category))].sort(), [companies]);
   const areas = useMemo(() => [...new Set(companies.map((c) => c.area))].sort(), [companies]);
@@ -83,7 +85,11 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
   }, [byId, select]);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && select(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      select(null);
+      setFiltersOpen(false);
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [select]);
@@ -112,9 +118,60 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
     select(null);
   }
 
+  useEffect(() => {
+    if (filtersOpen) sheet.current?.focus();
+  }, [filtersOpen]);
+
   const shown = shownId ? byId.get(shownId) : undefined;
   const shownSites = shown ? sites.filter((s) => s.companyId === shown.id) : [];
   const filtered = q || origin !== "all" || cat || area || from;
+  const activeFilters = [origin !== "all", cat, area, from, showSites].filter(Boolean).length;
+
+  // Each control is rendered twice: inline in the top bars on desktop, and in the Filters sheet on mobile.
+  const originSeg = (
+    <div className="oseg" role="group" aria-label="Local or foreign">
+      {(["all", "Local", "Foreign"] as const).map((v) => (
+        <button key={v} type="button" aria-pressed={origin === v} onClick={() => setOrigin(v)}>
+          {v === "all" ? "All" : v}
+        </button>
+      ))}
+    </div>
+  );
+  const industrySel = (
+    <select className="fsel" value={cat} onChange={(e) => setCat(e.target.value)} aria-label="Industry">
+      <option value="">All industries</option>
+      {categories.map((c) => <option key={c}>{c}</option>)}
+    </select>
+  );
+  const areaSel = (
+    <select className="fsel" value={area} onChange={(e) => setArea(e.target.value)} aria-label="Area">
+      <option value="">All areas</option>
+      {areas.map((a) => <option key={a}>{a}</option>)}
+    </select>
+  );
+  const fromForm = (
+    <form className="from" onSubmit={findFrom}>
+      <Icon name="pin" />
+      {from ? (
+        <span className="fromChip">
+          Distance from <strong>{from.label}</strong>
+          <button type="button" aria-label="Clear distance" onClick={() => { setFrom(null); setFromQ(""); }}><Icon name="close" size={18} /></button>
+        </span>
+      ) : (
+        <>
+          <input value={fromQ} onChange={(e) => setFromQ(e.target.value)} placeholder="Your postcode or address" aria-label="Distance from postcode or address" inputMode="search" />
+          <button type="submit" className="btn" disabled={fromState.busy || !fromQ.trim()}>{fromState.busy ? "Finding…" : "Sort by distance"}</button>
+        </>
+      )}
+      {fromState.error && <span className="err" role="alert">{fromState.error}</span>}
+    </form>
+  );
+  const sitesChk = (
+    <label className="chk">
+      <input type="checkbox" checked={showSites} onChange={(e) => setShowSites(e.target.checked)} />
+      Other sites
+    </label>
+  );
 
   return (
     <div className="app">
@@ -127,43 +184,19 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
           <Icon name="search" />
           <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search company or building" aria-label="Search companies" />
         </label>
-        <div className="oseg" role="group" aria-label="Local or foreign">
-          {(["all", "Local", "Foreign"] as const).map((v) => (
-            <button key={v} type="button" aria-pressed={origin === v} onClick={() => setOrigin(v)}>
-              {v === "all" ? "All" : v}
-            </button>
-          ))}
-        </div>
-        <select className="fsel" value={cat} onChange={(e) => setCat(e.target.value)} aria-label="Industry">
-          <option value="">All industries</option>
-          {categories.map((c) => <option key={c}>{c}</option>)}
-        </select>
-        <select className="fsel" value={area} onChange={(e) => setArea(e.target.value)} aria-label="Area">
-          <option value="">All areas</option>
-          {areas.map((a) => <option key={a}>{a}</option>)}
-        </select>
+        <div className="dk">{originSeg}</div>
+        <div className="dk">{industrySel}</div>
+        <div className="dk">{areaSel}</div>
+        <button type="button" className="fbtn mo" onClick={() => setFiltersOpen(true)} aria-haspopup="dialog" aria-expanded={filtersOpen}>
+          <Icon name="tune" />
+          Filters
+          {activeFilters > 0 && <b aria-label={`${activeFilters} active`}>{activeFilters}</b>}
+        </button>
       </header>
 
       <div className="subbar">
-        <form className="from" onSubmit={findFrom}>
-          <Icon name="pin" />
-          {from ? (
-            <span className="fromChip">
-              Distance from <strong>{from.label}</strong>
-              <button type="button" aria-label="Clear distance" onClick={() => { setFrom(null); setFromQ(""); }}><Icon name="close" size={18} /></button>
-            </span>
-          ) : (
-            <>
-              <input value={fromQ} onChange={(e) => setFromQ(e.target.value)} placeholder="Your postcode or address" aria-label="Distance from postcode or address" inputMode="search" />
-              <button type="submit" className="btn" disabled={fromState.busy || !fromQ.trim()}>{fromState.busy ? "Finding…" : "Sort by distance"}</button>
-            </>
-          )}
-          {fromState.error && <span className="err" role="alert">{fromState.error}</span>}
-        </form>
-        <label className="chk">
-          <input type="checkbox" checked={showSites} onChange={(e) => setShowSites(e.target.checked)} />
-          Other sites
-        </label>
+        <div className="dk">{fromForm}</div>
+        <div className="dk">{sitesChk}</div>
         <span className="count" aria-live="polite">{results.length} of {companies.length} companies</span>
         {filtered && <button type="button" className="link" onClick={reset}>Clear all</button>}
       </div>
@@ -249,6 +282,27 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
           )}
         </section>
       </main>
+
+      <div className={`scrim mo${filtersOpen ? " on" : ""}`} onClick={() => setFiltersOpen(false)} aria-hidden="true" />
+      <section ref={sheet} tabIndex={-1} className={`fsheet mo${filtersOpen ? " on" : ""}`} role="dialog" aria-modal="true" aria-label="Filters" aria-hidden={!filtersOpen} inert={!filtersOpen}>
+        <div className="fsh">
+          <h2>Filters</h2>
+          <button type="button" className="x" onClick={() => setFiltersOpen(false)} aria-label="Close filters"><Icon name="close" /></button>
+        </div>
+        <div className="fsb">
+          <div className="ff"><span>Company type</span>{originSeg}</div>
+          <div className="ff"><span>Industry</span>{industrySel}</div>
+          <div className="ff"><span>Area</span>{areaSel}</div>
+          <div className="ff"><span>Distance from</span>{fromForm}</div>
+          <div className="ff">{sitesChk}</div>
+        </div>
+        <div className="fsf">
+          <button type="button" className="link" onClick={reset} disabled={!filtered && !showSites}>Clear all</button>
+          <button type="button" className="go" onClick={() => setFiltersOpen(false)}>
+            {results.length === 0 ? "No companies match" : `Show ${results.length} ${results.length === 1 ? "company" : "companies"}`}
+          </button>
+        </div>
+      </section>
 
       <footer className="foot">
         Addresses come from company sites and filings; rows marked &ldquo;To confirm&rdquo; are still being checked. Not affiliated with any company listed.
