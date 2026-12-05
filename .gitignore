@@ -6,3 +6,4 @@ out
 next-env.d.ts
 .vercel
 .playwright-mcp
+data/geocode-report.csv
