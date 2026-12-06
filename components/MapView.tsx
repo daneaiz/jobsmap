@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { originClass } from "@/lib/origin";
+import { pinLabel } from "@/lib/names";
 import L from "leaflet";
 import "leaflet.markercluster";
 import "leaflet/dist/leaflet.css";
@@ -60,13 +61,31 @@ type Props = {
 };
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const initials = (name: string) =>
-  name.replace(/\(.*?\)/g, "").split(/[\s/&.-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
 
-function companyIcon(c: Company, selected: boolean) {
+// Which kind of employer each pin is, so a numbered bubble can show its mix.
+const originOf = new WeakMap<L.Marker, Company["origin"]>();
+
+// Numbered bubble ringed with the local / foreign / public mix of the pins inside it.
+function clusterIcon(cluster: L.MarkerCluster) {
+  const kids = cluster.getAllChildMarkers();
+  const n = kids.length;
+  const count = (o: Company["origin"]) => kids.filter((k) => originOf.get(k) === o).length;
+  const local = (count("Local") / n) * 100;
+  const foreign = local + (count("Foreign") / n) * 100;
+  const size = n >= 100 ? 46 : n >= 10 ? 40 : 36;
   return L.divIcon({
     className: "",
-    html: `<span class="mk ${originClass(c.origin)}${selected ? " sel" : ""}">${esc(initials(c.name))}</span>`,
+    html: `<span class="cl" style="--l:${local.toFixed(1)}%;--f:${foreign.toFixed(1)}%;width:${size}px;height:${size}px"><b>${n}</b></span>`,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
+  });
+}
+
+function companyIcon(c: Company, selected: boolean) {
+  const label = pinLabel(c);
+  return L.divIcon({
+    className: "",
+    html: `<span class="mk ${originClass(c.origin)}${label.length > 3 ? " s4" : ""}${selected ? " sel" : ""}">${esc(label)}</span>`,
     iconSize: [30, 30],
     iconAnchor: [15, 15],
   });
@@ -134,6 +153,8 @@ export default function MapView({ companies, sites, selectedId, from, fitKey, on
   // Map style.
   useEffect(() => {
     tiles.current?.setUrl(TILE_URL.replace("{style}", TILESET[style]));
+    // Fill any gap around the tiles with the map's own sea colour instead of the app's green.
+    el.current?.style.setProperty("--tilebg", SEA[TILESET[style]]);
     insetMask.current.forEach((r) => r.setStyle({ fillColor: SEA[TILESET[style]] }));
   }, [style]);
 
@@ -160,8 +181,7 @@ export default function MapView({ companies, sites, selectedId, from, fitKey, on
           showCoverageOnHover: false,
           spiderfyOnMaxZoom: true,
           maxClusterRadius: 44,
-          iconCreateFunction: (c) =>
-            L.divIcon({ className: "", html: `<span class="cl">${c.getChildCount()}</span>`, iconSize: [36, 36], iconAnchor: [18, 18] }),
+          iconCreateFunction: clusterIcon,
         })
       : L.featureGroup();
     g.addTo(m);
@@ -177,6 +197,7 @@ export default function MapView({ companies, sites, selectedId, from, fitKey, on
     markers.current.clear();
     const list = companies.map((c) => {
       const mk = L.marker([c.lat, c.lng], { icon: companyIcon(c, c.id === selectedId), title: c.name, keyboard: true, riseOnHover: true });
+      originOf.set(mk, c.origin);
       mk.on("click", () => onSelectRef.current(c.id));
       if (window.matchMedia("(hover: hover)").matches) mk.bindTooltip(esc(c.name), { direction: "top", offset: [0, -14] });
       markers.current.set(c.id, mk);

@@ -6,6 +6,12 @@ import type { Company, Site } from "@/lib/types";
 import { distanceKm, formatKm, type Point } from "@/lib/geo";
 import Icon from "./Icon";
 import { originClass, originLabel } from "@/lib/origin";
+import { LINES, lineColor, linesOf, stationCodes, stationName, type LineCode } from "@/lib/mrt";
+import type { Commute, CommutePlace } from "@/lib/onemap";
+import { longName, pinLabel, rankBadge, shortName } from "@/lib/names";
+
+// When the employer list was last refreshed. Change this after each data update.
+const UPDATED = "Dec 2026";
 
 const MapView = dynamic(() => import("./MapView"), {
   ssr: false,
@@ -13,10 +19,60 @@ const MapView = dynamic(() => import("./MapView"), {
 });
 
 type Origin = "all" | "Local" | "Foreign" | "Public";
-type From = Point & { label: string };
+type From = Point & { label: string; postcode: string };
+/** Commute for one employer: a route, null when OneMap finds none, or a fetch state. */
+type CommuteState = Commute | null | "loading" | "error";
+const COMMUTE_FOR = 20; // nearest employers that get a real commute time
+const minutesOf = (s: CommuteState | undefined) => (s && typeof s === "object" ? s.minutes : null);
 
-const initials = (name: string) =>
-  name.replace(/\(.*?\)/g, "").split(/[\s/&.-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
+function StationChips({ mrt }: { mrt: string }) {
+  return (
+    <>
+      {stationCodes(mrt).map((code) => (
+        <span key={code} className="chip" style={{ background: lineColor(code) }}>{code}</span>
+      ))}
+    </>
+  );
+}
+
+function Stop({ p }: { p?: CommutePlace }) {
+  if (!p) return null;
+  return (
+    <>
+      {p.code && <span className="chip" style={{ background: lineColor(p.code) }}>{p.code}</span>} {p.name}
+    </>
+  );
+}
+
+function Legs({ commute }: { commute: Commute }) {
+  return (
+    <ol className="legs">
+      {commute.legs.map((l, i) => (
+        <li key={i} className={`leg ${l.mode.toLowerCase()}`}>
+          {l.mode === "WALK" ? (
+            <>Walk {l.minutes} min</>
+          ) : (
+            <>
+              {l.mode === "BUS" && <span className="chip bus">Bus {l.route}</span>}
+              {l.mode !== "BUS" && l.mode !== "SUBWAY" && <span className="chip bus">{l.route || "LRT"}</span>}
+              {" "}
+              {l.from ? (
+                <>
+                  <Stop p={l.from} /> <span className="arr" aria-label="to">→</span> <Stop p={l.to} />
+                </>
+              ) : (
+                l.mode === "SUBWAY" && <span className="chip" style={{ background: lineColor(l.route) }}>{l.route}</span>
+              )}
+              <span className="lm">
+                {" "}· {l.minutes} min{l.stops ? `, ${l.stops} ${l.stops === 1 ? "stop" : "stops"}` : ""}
+              </span>
+            </>
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
 
 function Logo({ c, size = 36 }: { c: Company; size?: number }) {
   const [failed, setFailed] = useState(false);
@@ -26,7 +82,7 @@ function Logo({ c, size = 36 }: { c: Company; size?: number }) {
         // eslint-disable-next-line @next/next/no-img-element
         <img src={c.logoUrl} alt="" width={size * 0.55} height={size * 0.55} loading="lazy" onError={() => setFailed(true)} />
       ) : (
-        initials(c.name)
+        pinLabel(c)
       )}
     </span>
   );
@@ -37,6 +93,9 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
   const [origin, setOrigin] = useState<Origin>("all");
   const [cat, setCat] = useState("");
   const [area, setArea] = useState("");
+  const [line, setLine] = useState<LineCode | "">("");
+  const [commutes, setCommutes] = useState<Record<string, CommuteState>>({});
+  const fromRef = useRef<From | null>(null);
   const [showSites, setShowSites] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [shownId, setShownId] = useState<string | null>(null); // stays set while the card slides out
@@ -49,26 +108,78 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
   const categories = useMemo(() => [...new Set(companies.map((c) => c.category))].sort(), [companies]);
   const areas = useMemo(() => [...new Set(companies.map((c) => c.area))].sort(), [companies]);
   const byId = useMemo(() => new Map(companies.map((c) => [c.id, c])), [companies]);
+  const linesById = useMemo(() => new Map(companies.map((c) => [c.id, linesOf(c.mrt)])), [companies]);
 
-  const results = useMemo(() => {
+  // Employers matching the filters. Kept apart from the sort so the map doesn't redraw when commute times arrive.
+  const matches = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    const list = companies.filter(
+    return companies.filter(
       (c) =>
         (origin === "all" || c.origin === origin) &&
         (!cat || c.category === cat) &&
         (!area || c.area === area) &&
+        (!line || linesById.get(c.id)!.includes(line)) &&
         (!needle || [c.name, c.building, c.address, c.category].some((v) => v.toLowerCase().includes(needle))),
     );
-    if (from) return list.map((c) => ({ c, km: distanceKm(from, c) })).sort((a, b) => a.km - b.km);
-    return list.map((c) => ({ c, km: null as number | null })).sort((a, b) => a.c.name.localeCompare(b.c.name));
-  }, [companies, q, origin, cat, area, from]);
+  }, [companies, q, origin, cat, area, line, linesById]);
 
-  const visible = useMemo(() => results.map((r) => r.c), [results]);
+  const results = useMemo(() => {
+    const list = matches;
+    if (from) {
+      // Employers with a commute time come first, quickest first; the rest follow by distance.
+      return list
+        .map((c) => ({ c, km: distanceKm(from, c) as number | null, commute: commutes[c.id] }))
+        .sort((a, b) => {
+          const ma = minutesOf(a.commute), mb = minutesOf(b.commute);
+          if (ma != null && mb != null) return ma - mb || a.km! - b.km!;
+          if (ma != null) return -1;
+          if (mb != null) return 1;
+          return a.km! - b.km!;
+        });
+    }
+    return list
+      .map((c) => ({ c, km: null as number | null, commute: undefined as CommuteState | undefined }))
+      .sort((a, b) => (shortName(a.c) ?? a.c.name).localeCompare(shortName(b.c) ?? b.c.name));
+  }, [matches, from, commutes]);
+
+  const visible = matches;
   const visibleIds = useMemo(() => new Set(visible.map((c) => c.id)), [visible]);
   const mapSites = useMemo(
     () => (showSites ? sites.filter((s) => visibleIds.has(s.companyId) && s.type !== "Data centre") : []),
     [showSites, sites, visibleIds],
   );
+
+  // Commute times: fetched for the nearest employers on the list, and for whichever one is open.
+  const loadCommutes = useCallback(async (list: Company[]) => {
+    const start = fromRef.current;
+    if (!start || list.length === 0) return;
+    setCommutes((m) => ({ ...m, ...Object.fromEntries(list.map((c) => [c.id, "loading" as const])) }));
+    let next: Record<string, CommuteState>;
+    try {
+      const to = list.map((c) => `${c.lat},${c.lng}`).join(";");
+      const res = await fetch(`/api/onemap/commute?from=${start.lat},${start.lng}&to=${to}`);
+      if (!res.ok) throw new Error();
+      const { results } = (await res.json()) as { results: (Commute | null)[] };
+      next = Object.fromEntries(list.map((c, i) => [c.id, results[i]]));
+    } catch {
+      next = Object.fromEntries(list.map((c) => [c.id, "error" as const]));
+    }
+    if (fromRef.current === start) setCommutes((m) => ({ ...m, ...next })); // ignore answers for an old start point
+  }, []);
+
+  useEffect(() => {
+    fromRef.current = from;
+    setCommutes({});
+  }, [from]);
+
+  useEffect(() => {
+    if (!from) return;
+    const missing = [...visible]
+      .sort((a, b) => distanceKm(from, a) - distanceKm(from, b))
+      .slice(0, COMMUTE_FOR)
+      .filter((c) => commutes[c.id] === undefined);
+    if (missing.length) loadCommutes(missing);
+  }, [from, visible, commutes, loadCommutes]);
 
   const select = useCallback((id: string | null) => {
     setSelectedId(id);
@@ -106,7 +217,7 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
       if (!res.ok) throw new Error(json.error ?? "Search failed.");
       const hit = json.results?.[0];
       if (!hit) throw new Error("No match. Try a 6-digit postcode.");
-      setFrom({ lat: hit.lat, lng: hit.lng, label: hit.building || hit.address });
+      setFrom({ lat: hit.lat, lng: hit.lng, label: hit.building || hit.address, postcode: hit.postcode });
       setFromState({ busy: false, error: "" });
     } catch (err) {
       setFromState({ busy: false, error: err instanceof Error ? err.message : "Search failed." });
@@ -114,7 +225,7 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
   }
 
   function reset() {
-    setQ(""); setOrigin("all"); setCat(""); setArea(""); setShowSites(false);
+    setQ(""); setOrigin("all"); setCat(""); setArea(""); setLine(""); setShowSites(false);
     setFrom(null); setFromQ(""); setFromState({ busy: false, error: "" });
     select(null);
   }
@@ -125,8 +236,12 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
 
   const shown = shownId ? byId.get(shownId) : undefined;
   const shownSites = shown ? sites.filter((s) => s.companyId === shown.id) : [];
-  const filtered = q || origin !== "all" || cat || area || from;
-  const activeFilters = [origin !== "all", cat, area, from, showSites].filter(Boolean).length;
+
+  useEffect(() => {
+    if (from && shown && commutes[shown.id] === undefined) loadCommutes([shown]);
+  }, [from, shown, commutes, loadCommutes]);
+  const filtered = q || origin !== "all" || cat || area || line || from;
+  const activeFilters = [origin !== "all", cat, area, line, from, showSites].filter(Boolean).length;
 
   // Each control is rendered twice: inline in the top bars on desktop, and in the Filters sheet on mobile.
   const originSeg = (
@@ -150,18 +265,24 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
       {areas.map((a) => <option key={a}>{a}</option>)}
     </select>
   );
+  const lineSel = (
+    <select className="fsel" value={line} onChange={(e) => setLine(e.target.value as LineCode | "")} aria-label="MRT line">
+      <option value="">All MRT lines</option>
+      {LINES.map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
+    </select>
+  );
   const fromForm = (
     <form className="from" onSubmit={findFrom}>
       <Icon name="pin" />
       {from ? (
         <span className="fromChip">
-          Distance from <strong>{from.label}</strong>
+          <span className="fcl">Commute from </span><strong>{from.label}</strong>
           <button type="button" aria-label="Clear distance" onClick={() => { setFrom(null); setFromQ(""); }}><Icon name="close" size={18} /></button>
         </span>
       ) : (
         <>
           <input value={fromQ} onChange={(e) => setFromQ(e.target.value)} placeholder="Your postcode or address" aria-label="Distance from postcode or address" inputMode="search" />
-          <button type="submit" className="btn" disabled={fromState.busy || !fromQ.trim()}>{fromState.busy ? "Finding…" : "Sort by distance"}</button>
+          <button type="submit" className="btn" disabled={fromState.busy || !fromQ.trim()}>{fromState.busy ? "Finding…" : "Sort by commute"}</button>
         </>
       )}
       {fromState.error && <span className="err" role="alert">{fromState.error}</span>}
@@ -196,27 +317,38 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
 
       <div className="subbar">
         <div className="dk">{fromForm}</div>
+        <div className="dk">{lineSel}</div>
         <div className="dk">{sitesChk}</div>
         <span className="count" aria-live="polite">{results.length} of {companies.length} employers</span>
         {filtered && <button type="button" className="link" onClick={reset}>Clear all</button>}
       </div>
 
       <main className="main">
-        <MapView companies={visible} sites={mapSites} selectedId={selectedId} from={from} fitKey={area} onSelect={select} />
+        <MapView companies={visible} sites={mapSites} selectedId={selectedId} from={from} fitKey={[area, line].filter(Boolean).join("|")} onSelect={select} />
         <aside className="side" aria-label="Employers">
           {results.length === 0 ? (
             <p className="empty">No employers match. <button type="button" className="link" onClick={reset}>Clear filters</button></p>
           ) : (
             <ul className="list">
-              {results.map(({ c, km }) => (
+              {results.map(({ c, km, commute }) => (
                 <li key={c.id}>
                   <button type="button" className={c.id === selectedId ? "sel" : ""} onClick={() => select(c.id)} aria-current={c.id === selectedId}>
                     <Logo c={c} />
                     <span>
-                      <strong>{c.name}</strong>
-                      <span className="s">{c.category} · {c.building}</span>
+                      <strong>{shortName(c) ?? c.name}</strong>
+                      <span className="s">{shortName(c) ? longName(c) : `${c.category} · ${c.building}`}</span>
                     </span>
-                    {km != null ? <span className="km">{formatKm(km)}</span> : c.rankings && <span className="rk" title={c.rankings}>Ranked</span>}
+                    {km != null ? (
+                      minutesOf(commute) != null ? (
+                        <span className="km">{minutesOf(commute)} min<small>{formatKm(km)}</small></span>
+                      ) : commute === "loading" ? (
+                        <span className="km"><span className="pend" aria-label="Working out commute" /><small>{formatKm(km)}</small></span>
+                      ) : (
+                        <span className="km">{formatKm(km)}</span>
+                      )
+                    ) : (
+                      c.rankings && <span className="rk" title={c.rankings}>{rankBadge(c.rankings)}</span>
+                    )}
                   </button>
                 </li>
               ))}
@@ -254,12 +386,33 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
                     {shown.address}{shown.postcode && `, Singapore ${shown.postcode}`}{" "}
                     {shown.addressStatus === "Check" && <span className="pill ck">To confirm</span>}
                   </dd>
-                  {shown.mrt && <><dt>Nearest MRT</dt><dd>{shown.mrt}</dd></>}
+                  {shown.mrt && <><dt>Nearest MRT</dt><dd>{stationName(shown.mrt)} <StationChips mrt={shown.mrt} /></dd></>}
                   <dt>Area</dt><dd>{shown.area}</dd>
-                  {from && <><dt>Distance</dt><dd>{formatKm(distanceKm(from, shown))} from {from.label}</dd></>}
                   {shown.staff && <><dt>Staff in SG</dt><dd>{shown.staff}</dd></>}
                   {shown.rankings && <><dt>2026 rankings</dt><dd>{shown.rankings}</dd></>}
                 </dl>
+                {from && (
+                  <section className="cbox" aria-label="Commute">
+                    <h3>Commute from {from.postcode || from.label}</h3>
+                    <div className="cm">
+                      {(() => {
+                        const cm = commutes[shown.id];
+                        const km = formatKm(distanceKm(from, shown));
+                        if (cm && typeof cm === "object")
+                          return (
+                            <>
+                              <b>{cm.minutes} min</b> by public transport · {km}
+                              <Legs commute={cm} />
+                              <small>From {from.label}, leaving 8:30am on a weekday</small>
+                            </>
+                          );
+                        if (cm === "loading" || cm === undefined) return <>Working out commute… · {km}</>;
+                        if (cm === null) return <>No public transport route found · {km} from {from.label}</>;
+                        return <>Commute time unavailable right now · {km} from {from.label}</>;
+                      })()}
+                    </div>
+                  </section>
+                )}
                 {shown.notes && <p className="note">{shown.notes}</p>}
                 <a className="dir" href={`https://www.google.com/maps/dir/?api=1&destination=${shown.lat},${shown.lng}&travelmode=transit`} target="_blank" rel="noopener noreferrer">
                   Directions by public transport <Icon name="open" size={16} />
@@ -293,7 +446,8 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
           <div className="ff"><span>Employer type</span>{originSeg}</div>
           <div className="ff"><span>Industry</span>{industrySel}</div>
           <div className="ff"><span>Area</span>{areaSel}</div>
-          <div className="ff"><span>Distance from</span>{fromForm}</div>
+          <div className="ff"><span>MRT line</span>{lineSel}</div>
+          <div className="ff"><span>Commute from</span>{fromForm}</div>
           <div className="ff">{sitesChk}</div>
         </div>
         <div className="fsf">
@@ -305,7 +459,7 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
       </section>
 
       <footer className="foot">
-        Addresses come from company sites, filings and the Singapore Government Directory; rows marked &ldquo;To confirm&rdquo; are still being checked. Not affiliated with any organisation listed.
+        Addresses come from company sites, filings and the Singapore Government Directory; rows marked &ldquo;To confirm&rdquo; are still being checked. Not affiliated with any organisation listed. Updated {UPDATED}.
       </footer>
     </div>
   );
