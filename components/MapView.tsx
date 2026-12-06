@@ -29,6 +29,16 @@ const STYLES: { id: MapStyle; label: string; hint: string }[] = [
 // OneMap tile set for each style. "Simple dark" is the Grey set with its colours inverted (see .mapw.inv in CSS).
 const TILESET: Record<Exclude<MapStyle, "auto">, string> = { simple: "Grey", simpledark: "Grey", detailed: "Default", night: "Night" };
 
+// OneMap draws a "Pedra Branca inset" box in the sea south-east of the island, in a different spot at
+// zoom 11 and zoom 12 (not at closer zooms). We paint over both with the sea colour of each tile set
+// (raw colours, before the CSS filters in globals.css).
+const INSET_PATCHES: L.LatLngBoundsExpression[] = [
+  [[1.29559, 103.90594], [1.23243, 104.00208]], // zoom 12 box
+  [[1.30451, 103.93066], [1.2949, 103.97461]], // zoom 12 top label
+  [[1.24685, 103.96545], [1.13518, 104.10095]], // zoom 11 box
+];
+const SEA: Record<string, string> = { Grey: "#d1d1d1", Default: "#6da8e4", Night: "#003753" };
+
 function loadSettings(): Settings {
   try {
     return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") };
@@ -67,6 +77,7 @@ export default function MapView({ companies, sites, selectedId, from, fitKey, on
   const map = useRef<L.Map | null>(null);
   const group = useRef<L.FeatureGroup | null>(null); // clustered or plain, per settings
   const tiles = useRef<L.TileLayer | null>(null);
+  const insetMask = useRef<L.Rectangle[]>([]);
   const siteLayer = useRef<L.LayerGroup | null>(null);
   const fromLayer = useRef<L.LayerGroup | null>(null);
   const markers = useRef(new Map<string, L.Marker>());
@@ -100,6 +111,10 @@ export default function MapView({ companies, sites, selectedId, from, fitKey, on
       minZoom: 11,
       attribution: ATTRIBUTION,
     }).addTo(m);
+    m.createPane("mask").style.zIndex = "250"; // above tiles, below pins
+    insetMask.current = INSET_PATCHES.map((b) =>
+      L.rectangle(b, { pane: "mask", stroke: false, fillColor: SEA.Grey, fillOpacity: 1, interactive: false }).addTo(m),
+    );
 
     m.fitBounds(HOME);
     siteLayer.current = L.layerGroup().addTo(m);
@@ -119,6 +134,7 @@ export default function MapView({ companies, sites, selectedId, from, fitKey, on
   // Map style.
   useEffect(() => {
     tiles.current?.setUrl(TILE_URL.replace("{style}", TILESET[style]));
+    insetMask.current.forEach((r) => r.setStyle({ fillColor: SEA[TILESET[style]] }));
   }, [style]);
 
   useEffect(() => {

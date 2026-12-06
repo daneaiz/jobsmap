@@ -104,8 +104,8 @@ button, input, select { font: inherit; color: inherit; }
 .zoom button { width: 40px; height: 40px; display: grid; place-items: center; border-radius: var(--r); border: 0; background: var(--bg); color: var(--ink); cursor: pointer; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
 .zoom button.on { background: var(--accent); color: #fff; }
 /* Map settings panel and styles */
-.mapw.inv .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) saturate(0.55) brightness(0.9); }
-.mapw.fade .leaflet-tile-pane { opacity: 0.45; }
+.mapw.inv .leaflet-tile-pane, .mapw.inv .leaflet-mask-pane { filter: invert(1) hue-rotate(180deg) saturate(0.55) brightness(0.9); }
+.mapw.fade .leaflet-tile-pane, .mapw.fade .leaflet-mask-pane { opacity: 0.45; }
 .mapw.inv .leaflet-container.leaf { background: #1b1f1e; }
 .mapw.fade .leaflet-container.leaf { background: #f2f4f3; }
 .mapw.fade.dkmap .leaflet-container.leaf { background: #0f1513; }
