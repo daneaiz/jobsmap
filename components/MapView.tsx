@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { originClass } from "@/lib/origin";
 import L from "leaflet";
 import "leaflet.markercluster";
@@ -14,6 +14,29 @@ import Icon from "./Icon";
 const TILE_URL = "https://www.onemap.gov.sg/maps/tiles/{style}/{z}/{x}/{y}.png";
 const ATTRIBUTION =
   '<img src="https://www.onemap.gov.sg/web-assets/images/logo/om_logo.png" style="height:20px;width:20px;vertical-align:middle" alt=""/>&nbsp;<a href="https://www.onemap.gov.sg/" target="_blank" rel="noopener noreferrer">OneMap</a>&nbsp;&copy;&nbsp;contributors&nbsp;&#124;&nbsp;<a href="https://www.sla.gov.sg/" target="_blank" rel="noopener noreferrer">Singapore Land Authority</a>';
+// Map settings, remembered per device.
+type MapStyle = "auto" | "simple" | "simpledark" | "detailed" | "night";
+type Settings = { style: MapStyle; fade: boolean; group: boolean };
+const DEFAULTS: Settings = { style: "auto", fade: false, group: true };
+const SETTINGS_KEY = "jobsmap.mapSettings";
+const STYLES: { id: MapStyle; label: string; hint: string }[] = [
+  { id: "auto", label: "Auto", hint: "Simple, or Simple dark in dark mode" },
+  { id: "simple", label: "Simple", hint: "Light grey, fewest details" },
+  { id: "simpledark", label: "Simple dark", hint: "Dark grey, fewest details" },
+  { id: "detailed", label: "Detailed", hint: "Full colour, bus stops and buildings" },
+  { id: "night", label: "Night", hint: "OneMap's dark map, full detail" },
+];
+// OneMap tile set for each style. "Simple dark" is the Grey set with its colours inverted (see .mapw.inv in CSS).
+const TILESET: Record<Exclude<MapStyle, "auto">, string> = { simple: "Grey", simpledark: "Grey", detailed: "Default", night: "Night" };
+
+function loadSettings(): Settings {
+  try {
+    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") };
+  } catch {
+    return DEFAULTS;
+  }
+}
+
 const SG_BOUNDS = L.latLngBounds([1.144, 103.535], [1.494, 104.502]);
 const HOME = L.latLngBounds([1.24, 103.62], [1.47, 104.02]);
 
@@ -42,17 +65,26 @@ function companyIcon(c: Company, selected: boolean) {
 export default function MapView({ companies, sites, selectedId, from, fitKey, onSelect }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
-  const cluster = useRef<L.MarkerClusterGroup | null>(null);
+  const group = useRef<L.FeatureGroup | null>(null); // clustered or plain, per settings
+  const tiles = useRef<L.TileLayer | null>(null);
   const siteLayer = useRef<L.LayerGroup | null>(null);
   const fromLayer = useRef<L.LayerGroup | null>(null);
   const markers = useRef(new Map<string, L.Marker>());
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
 
+  const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [isDark, setIsDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const style = settings.style === "auto" ? (isDark ? "simpledark" : "simple") : settings.style;
+  const update = (patch: Partial<Settings>) => setSettings((s) => ({ ...s, ...patch }));
+
   // Create the map once.
   useEffect(() => {
     if (!el.current || map.current) return;
     const dark = window.matchMedia("(prefers-color-scheme: dark)");
+    const onScheme = () => setIsDark(dark.matches);
+    dark.addEventListener("change", onScheme);
     const m = L.map(el.current, {
       zoomControl: false,
       minZoom: 11,
@@ -62,24 +94,14 @@ export default function MapView({ companies, sites, selectedId, from, fitKey, on
       attributionControl: true,
     });
     m.attributionControl.setPrefix(false);
-    const tiles = L.tileLayer(TILE_URL, {
-      style: dark.matches ? "Night" : "Grey",
+    tiles.current = L.tileLayer(TILE_URL.replace("{style}", "Grey"), {
       detectRetina: true,
       maxZoom: 19,
       minZoom: 11,
       attribution: ATTRIBUTION,
-    } as L.TileLayerOptions & { style: string }).addTo(m);
-    const onScheme = () => tiles.setUrl(TILE_URL.replace("{style}", dark.matches ? "Night" : "Grey"));
-    dark.addEventListener("change", onScheme);
+    }).addTo(m);
 
     m.fitBounds(HOME);
-    cluster.current = L.markerClusterGroup({
-      showCoverageOnHover: false,
-      spiderfyOnMaxZoom: true,
-      maxClusterRadius: 44,
-      iconCreateFunction: (c) =>
-        L.divIcon({ className: "", html: `<span class="cl">${c.getChildCount()}</span>`, iconSize: [36, 36], iconAnchor: [18, 18] }),
-    }).addTo(m);
     siteLayer.current = L.layerGroup().addTo(m);
     fromLayer.current = L.layerGroup().addTo(m);
     map.current = m;
@@ -88,13 +110,52 @@ export default function MapView({ companies, sites, selectedId, from, fitKey, on
       dark.removeEventListener("change", onScheme);
       m.remove();
       map.current = null;
+      group.current = null;
+      tiles.current = null;
       markers.current.clear();
     };
   }, []);
 
+  // Map style.
+  useEffect(() => {
+    tiles.current?.setUrl(TILE_URL.replace("{style}", TILESET[style]));
+  }, [style]);
+
+  useEffect(() => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  }, [settings]);
+
+  useEffect(() => {
+    if (!panelOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setPanelOpen(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [panelOpen]);
+
+  // Pin layer: grouped into numbered bubbles, or every pin on its own.
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    const old = group.current;
+    if (old && old instanceof L.MarkerClusterGroup === settings.group) return;
+    old?.remove();
+    const g = settings.group
+      ? L.markerClusterGroup({
+          showCoverageOnHover: false,
+          spiderfyOnMaxZoom: true,
+          maxClusterRadius: 44,
+          iconCreateFunction: (c) =>
+            L.divIcon({ className: "", html: `<span class="cl">${c.getChildCount()}</span>`, iconSize: [36, 36], iconAnchor: [18, 18] }),
+        })
+      : L.featureGroup();
+    g.addTo(m);
+    markers.current.forEach((mk) => g.addLayer(mk));
+    group.current = g;
+  }, [settings.group]);
+
   // Company markers.
   useEffect(() => {
-    const cl = cluster.current;
+    const cl = group.current;
     if (!cl) return;
     cl.clearLayers();
     markers.current.clear();
@@ -105,7 +166,8 @@ export default function MapView({ companies, sites, selectedId, from, fitKey, on
       markers.current.set(c.id, mk);
       return mk;
     });
-    cl.addLayers(list);
+    if (cl instanceof L.MarkerClusterGroup) cl.addLayers(list);
+    else list.forEach((mk) => cl.addLayer(mk));
     // selectedId handled by the next effect; only rebuild when the list changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [companies]);
@@ -120,11 +182,10 @@ export default function MapView({ companies, sites, selectedId, from, fitKey, on
     });
     const mk = selectedId ? markers.current.get(selectedId) : undefined;
     const m = map.current;
-    if (mk && m && cluster.current) {
-      cluster.current.zoomToShowLayer(mk, () => {
-        if (!m.getBounds().pad(-0.15).contains(mk.getLatLng())) m.panTo(mk.getLatLng());
-      });
-    }
+    const reveal = () => mk && m && !m.getBounds().pad(-0.15).contains(mk.getLatLng()) && m.panTo(mk.getLatLng());
+    const g = group.current;
+    if (mk && m && g instanceof L.MarkerClusterGroup) g.zoomToShowLayer(mk, reveal);
+    else reveal();
   }, [selectedId, companies]);
 
   // Other sites: hollow rings, linked to their company.
@@ -173,13 +234,39 @@ export default function MapView({ companies, sites, selectedId, from, fitKey, on
   }, [fitKey]);
 
   return (
-    <div className="mapw">
+    <div className={`mapw${style === "simpledark" ? " inv" : ""}${style === "simpledark" || style === "night" ? " dkmap" : ""}${settings.fade ? " fade" : ""}`}>
       <div ref={el} className="leaf" role="region" aria-label="Map of Singapore with company locations" />
       <div className="zoom">
         <button type="button" onClick={() => map.current?.zoomIn()} aria-label="Zoom in"><Icon name="add" /></button>
         <button type="button" onClick={() => map.current?.zoomOut()} aria-label="Zoom out"><Icon name="remove" /></button>
         <button type="button" onClick={() => map.current?.flyToBounds(HOME, { duration: 0.6 })} aria-label="Show whole island"><Icon name="fit" /></button>
+        <button type="button" onClick={() => setPanelOpen((o) => !o)} aria-label="Map settings" aria-expanded={panelOpen} aria-controls="mapset" className={panelOpen ? "on" : ""}><Icon name="layers" /></button>
       </div>
+      {panelOpen && (
+        <div id="mapset" className="mapset" role="dialog" aria-label="Map settings">
+          <div className="msh">
+            <strong>Map settings</strong>
+            <button type="button" onClick={() => setPanelOpen(false)} aria-label="Close map settings"><Icon name="close" size={18} /></button>
+          </div>
+          <fieldset>
+            <legend>Map style</legend>
+            {STYLES.map((s) => (
+              <label key={s.id} className="msr">
+                <input type="radio" name="mapstyle" checked={settings.style === s.id} onChange={() => update({ style: s.id })} />
+                <span><b>{s.label}</b><small>{s.hint}</small></span>
+              </label>
+            ))}
+          </fieldset>
+          <label className="mst">
+            <span><b>Fade map</b><small>Dim the map so pins stand out</small></span>
+            <input type="checkbox" role="switch" checked={settings.fade} onChange={(e) => update({ fade: e.target.checked })} />
+          </label>
+          <label className="mst">
+            <span><b>Group nearby pins</b><small>Show numbered bubbles when zoomed out</small></span>
+            <input type="checkbox" role="switch" checked={settings.group} onChange={(e) => update({ group: e.target.checked })} />
+          </label>
+        </div>
+      )}
       <div className="legend">
         <span><i className="L" />Local</span>
         <span><i className="F" />Foreign</span>

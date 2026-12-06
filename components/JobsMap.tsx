@@ -179,7 +179,6 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
       <header className="bar">
         <div className="brand">
           <h1>JobsMap</h1>
-          <small>Where Singapore&apos;s most wanted employers work</small>
         </div>
         <label className="search">
           <Icon name="search" />
