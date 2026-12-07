@@ -23,6 +23,8 @@ type From = Point & { label: string; postcode: string };
 /** Commute for one employer: a route, null when OneMap finds none, or a fetch state. */
 type CommuteState = Commute | null | "loading" | "error";
 const COMMUTE_FOR = 20; // nearest employers that get a real commute time
+const SAVED_KEY = "jobsmap.saved";
+const TYPES: Record<string, Origin> = { local: "Local", foreign: "Foreign", public: "Public" };
 const minutesOf = (s: CommuteState | undefined) => (s && typeof s === "object" ? s.minutes : null);
 
 function StationChips({ mrt }: { mrt: string }) {
@@ -104,6 +106,12 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
   const [fromState, setFromState] = useState<{ busy: boolean; error: string }>({ busy: false, error: "" });
   const [filtersOpen, setFiltersOpen] = useState(false);
   const sheet = useRef<HTMLElement>(null);
+  // Shortlist: kept in this browser. A shared list (?list=…) is shown on its own without touching it.
+  const [saved, setSaved] = useState<string[]>([]);
+  const [savedOnly, setSavedOnly] = useState(false);
+  const [shared, setShared] = useState<string[] | null>(null);
+  const [copied, setCopied] = useState(false);
+  const loaded = useRef(false); // true once the link and shortlist have been read
 
   const categories = useMemo(() => [...new Set(companies.map((c) => c.category))].sort(), [companies]);
   const areas = useMemo(() => [...new Set(companies.map((c) => c.area))].sort(), [companies]);
@@ -111,17 +119,21 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
   const linesById = useMemo(() => new Map(companies.map((c) => [c.id, linesOf(c.mrt)])), [companies]);
 
   // Employers matching the filters. Kept apart from the sort so the map doesn't redraw when commute times arrive.
+  const savedSet = useMemo(() => new Set(saved), [saved]);
+  const listSet = useMemo(() => (shared ? new Set(shared) : savedOnly ? savedSet : null), [shared, savedOnly, savedSet]);
+
   const matches = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return companies.filter(
       (c) =>
+        (!listSet || listSet.has(c.id)) &&
         (origin === "all" || c.origin === origin) &&
         (!cat || c.category === cat) &&
         (!area || c.area === area) &&
         (!line || linesById.get(c.id)!.includes(line)) &&
         (!needle || [c.name, c.building, c.address, c.category].some((v) => v.toLowerCase().includes(needle))),
     );
-  }, [companies, q, origin, cat, area, line, linesById]);
+  }, [companies, q, origin, cat, area, line, linesById, listSet]);
 
   const results = useMemo(() => {
     const list = matches;
@@ -184,17 +196,78 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
   const select = useCallback((id: string | null) => {
     setSelectedId(id);
     if (id) setShownId(id);
-    const url = new URL(window.location.href);
-    if (id) url.searchParams.set("c", id);
-    else url.searchParams.delete("c");
-    window.history.replaceState(null, "", url);
   }, []);
 
-  // Open a shared link (?c=company-id).
+  // Open a shared link: every filter, the commute postcode and the open employer live in the address.
   useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get("c");
-    if (id && byId.has(id)) select(id);
-  }, [byId, select]);
+    if (loaded.current) return; // React may run this twice while developing; the address is only read once
+    const p = new URLSearchParams(window.location.search);
+    const v = (k: string) => p.get(k) ?? "";
+    setQ(v("q"));
+    setOrigin(TYPES[v("type")] ?? "all");
+    if (categories.includes(v("ind"))) setCat(v("ind"));
+    if (areas.includes(v("area"))) setArea(v("area"));
+    if (LINES.some((l) => l.code === v("line"))) setLine(v("line") as LineCode);
+    setShowSites(p.get("sites") === "1");
+    const c = v("c");
+    if (byId.has(c)) select(c);
+    const list = v("list").split(",").filter((id) => byId.has(id));
+    if (list.length) setShared(list);
+    else setSavedOnly(p.get("saved") === "1");
+    try {
+      const mine = JSON.parse(localStorage.getItem(SAVED_KEY) ?? "[]");
+      if (Array.isArray(mine)) setSaved(mine.filter((id) => byId.has(id)));
+    } catch {}
+    loaded.current = true;
+    if (/^\d{6}$/.test(v("from"))) lookupFrom(v("from"));
+    // Runs once, when the page opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Keep the address in step with what's on screen, so it can be shared or bookmarked.
+  useEffect(() => {
+    if (!loaded.current) return;
+    const p = new URLSearchParams();
+    if (q.trim()) p.set("q", q.trim());
+    if (origin !== "all") p.set("type", origin.toLowerCase());
+    if (cat) p.set("ind", cat);
+    if (area) p.set("area", area);
+    if (line) p.set("line", line);
+    if (from?.postcode) p.set("from", from.postcode);
+    if (showSites) p.set("sites", "1");
+    if (shared) p.set("list", shared.join(","));
+    else if (savedOnly) p.set("saved", "1");
+    if (selectedId) p.set("c", selectedId);
+    const qs = p.toString().replace(/%2C/g, ",");
+    window.history.replaceState(null, "", qs ? `?${qs}` : window.location.pathname);
+  }, [q, origin, cat, area, line, from, showSites, shared, savedOnly, selectedId]);
+
+  useEffect(() => {
+    if (loaded.current) localStorage.setItem(SAVED_KEY, JSON.stringify(saved));
+  }, [saved]);
+
+  const toggleSaved = (id: string) => setSaved((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+
+  async function share() {
+    const url = new URL(window.location.href);
+    // "Saved" only means something in this browser, so the link carries the list itself.
+    if (savedOnly && !shared) {
+      url.searchParams.delete("saved");
+      url.searchParams.set("list", saved.join(","));
+    }
+    const link = url.toString().replace(/%2C/g, ",");
+    if (navigator.share && window.matchMedia("(pointer: coarse)").matches) {
+      try { await navigator.share({ title: "JobsMap", url: link }); } catch {}
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      window.prompt("Copy this link", link);
+    }
+  }
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -208,8 +281,12 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
 
   async function findFrom(e: React.FormEvent) {
     e.preventDefault();
-    const query = fromQ.trim();
+    lookupFrom(fromQ.trim());
+  }
+
+  async function lookupFrom(query: string) {
     if (!query) return;
+    setFromQ(query);
     setFromState({ busy: true, error: "" });
     try {
       const res = await fetch(`/api/onemap/search?q=${encodeURIComponent(query)}`);
@@ -227,6 +304,7 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
   function reset() {
     setQ(""); setOrigin("all"); setCat(""); setArea(""); setLine(""); setShowSites(false);
     setFrom(null); setFromQ(""); setFromState({ busy: false, error: "" });
+    setSavedOnly(false); setShared(null);
     select(null);
   }
 
@@ -240,7 +318,7 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
   useEffect(() => {
     if (from && shown && commutes[shown.id] === undefined) loadCommutes([shown]);
   }, [from, shown, commutes, loadCommutes]);
-  const filtered = q || origin !== "all" || cat || area || line || from;
+  const filtered = q || origin !== "all" || cat || area || line || from || savedOnly || shared;
   const activeFilters = [origin !== "all", cat, area, line, from, showSites].filter(Boolean).length;
 
   // Each control is rendered twice: inline in the top bars on desktop, and in the Filters sheet on mobile.
@@ -276,7 +354,7 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
       <Icon name="pin" />
       {from ? (
         <span className="fromChip">
-          <span className="fcl">Commute from </span><strong>{from.label}</strong>
+          <span className="fcl">Commute from </span><strong title={from.label}>{from.label}</strong>
           <button type="button" aria-label="Clear distance" onClick={() => { setFrom(null); setFromQ(""); }}><Icon name="close" size={18} /></button>
         </span>
       ) : (
@@ -320,19 +398,42 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
         <div className="dk">{lineSel}</div>
         <div className="dk">{sitesChk}</div>
         <span className="count" aria-live="polite">{results.length} of {companies.length} employers</span>
+        {shared ? (
+          <span className="shl">
+            <Icon name="starFill" size={16} />
+            Shared list
+            <button type="button" className="link" onClick={() => { setSaved((s) => [...new Set([...s, ...shared])]); setShared(null); setSavedOnly(true); }}>
+              Save all
+            </button>
+            <button type="button" className="shx" onClick={() => setShared(null)} aria-label="Close shared list"><Icon name="close" size={16} /></button>
+          </span>
+        ) : (
+          <button type="button" className="tgl" aria-pressed={savedOnly} onClick={() => setSavedOnly((v) => !v)}>
+            <Icon name={savedOnly ? "starFill" : "star"} size={18} />
+            Saved{saved.length > 0 && ` (${saved.length})`}
+          </button>
+        )}
+        <button type="button" className="tgl" onClick={share} disabled={savedOnly && !shared && saved.length === 0}>
+          <Icon name="share" size={18} />
+          {copied ? "Link copied" : "Share"}
+        </button>
         {filtered && <button type="button" className="link" onClick={reset}>Clear all</button>}
       </div>
 
       <main className="main">
-        <MapView companies={visible} sites={mapSites} selectedId={selectedId} from={from} fitKey={[area, line].filter(Boolean).join("|")} onSelect={select} />
+        <MapView companies={visible} sites={mapSites} selectedId={selectedId} from={from} fitKey={[area, line, shared ? "shared" : savedOnly ? "saved" : ""].filter(Boolean).join("|")} onSelect={select} />
         <aside className="side" aria-label="Employers">
           {results.length === 0 ? (
-            <p className="empty">No employers match. <button type="button" className="link" onClick={reset}>Clear filters</button></p>
+            savedOnly && !shared && saved.length === 0 ? (
+              <p className="empty">No saved employers yet. Tap the star next to any employer to save it here.</p>
+            ) : (
+              <p className="empty">No employers match. <button type="button" className="link" onClick={reset}>Clear filters</button></p>
+            )
           ) : (
             <ul className="list">
               {results.map(({ c, km, commute }) => (
                 <li key={c.id}>
-                  <button type="button" className={c.id === selectedId ? "sel" : ""} onClick={() => select(c.id)} aria-current={c.id === selectedId}>
+                  <button type="button" className={`row${c.id === selectedId ? " sel" : ""}`} onClick={() => select(c.id)} aria-current={c.id === selectedId}>
                     <Logo c={c} />
                     <span>
                       <strong>{shortName(c) ?? c.name}</strong>
@@ -349,6 +450,15 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
                     ) : (
                       c.rankings && <span className="rk" title={c.rankings}>{rankBadge(c.rankings)}</span>
                     )}
+                  </button>
+                  <button
+                    type="button"
+                    className={`star${savedSet.has(c.id) ? " on" : ""}`}
+                    onClick={() => toggleSaved(c.id)}
+                    aria-pressed={savedSet.has(c.id)}
+                    aria-label={`Save ${c.name}`}
+                  >
+                    <Icon name={savedSet.has(c.id) ? "starFill" : "star"} />
                   </button>
                 </li>
               ))}
@@ -378,6 +488,10 @@ export default function JobsMap({ companies, sites }: { companies: Company[]; si
                 <div className="cta">
                   {shown.careersUrl && <a className="p" href={shown.careersUrl} target="_blank" rel="noopener noreferrer">Careers <Icon name="open" size={16} /></a>}
                   {shown.websiteUrl && <a className="g" href={shown.websiteUrl} target="_blank" rel="noopener noreferrer">Website <Icon name="open" size={16} /></a>}
+                  <button type="button" className={`g sv${savedSet.has(shown.id) ? " on" : ""}`} onClick={() => toggleSaved(shown.id)} aria-pressed={savedSet.has(shown.id)}>
+                    <Icon name={savedSet.has(shown.id) ? "starFill" : "star"} size={18} />
+                    {savedSet.has(shown.id) ? "Saved" : "Save"}
+                  </button>
                 </div>
                 <dl className="dl">
                   <dt>Building</dt><dd>{shown.building}</dd>
